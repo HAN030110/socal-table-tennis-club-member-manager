@@ -257,6 +257,32 @@ button,
   gap: 12px;
 }
 
+.form-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.save-status {
+  min-width: 76px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 800;
+  text-align: right;
+}
+
+.save-status.saving {
+  color: var(--gold);
+}
+
+.save-status.saved {
+  color: var(--green);
+}
+
+.save-status.error {
+  color: var(--red);
+}
+
 .icon-button {
   width: 42px;
   height: 42px;

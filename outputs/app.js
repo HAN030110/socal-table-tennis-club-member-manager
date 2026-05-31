@@ -8,9 +8,14 @@ const form = $("memberForm");
 const rows = $("memberRows");
 const emptyState = $("emptyState");
 const renewDialog = $("renewDialog");
+const saveStatus = $("saveStatus");
 
 let members = [];
 let renewingId = null;
+let autosaveTimer = null;
+let lastSavedSnapshot = "";
+let suppressAutosave = false;
+let pollingTimer = null;
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
@@ -75,12 +80,31 @@ async function showApp() {
   appShell.hidden = false;
   resetForm();
   await loadMembers();
+  startRealtimeRefresh();
 }
 
-async function loadMembers() {
+async function loadMembers({ silent = false } = {}) {
   const data = await api("/api/members");
   members = data.members || [];
   render();
+  if (!silent) setSaveStatus("Synced", "saved");
+}
+
+function startRealtimeRefresh() {
+  window.clearInterval(pollingTimer);
+  pollingTimer = window.setInterval(async () => {
+    if (appShell.hidden || document.hidden) return;
+    try {
+      await loadMembers({ silent: true });
+    } catch {
+      setSaveStatus("Sync error", "error");
+    }
+  }, 5000);
+}
+
+function setSaveStatus(message, state = "") {
+  saveStatus.textContent = message;
+  saveStatus.className = `save-status ${state}`.trim();
 }
 
 function showToast(message) {
@@ -210,16 +234,21 @@ function escapeHtml(value) {
 }
 
 function resetForm() {
+  suppressAutosave = true;
   form.reset();
   $("memberId").value = "";
   $("startDate").value = todayISO();
   $("duration").value = "1";
   $("expiryDate").value = addMonths(todayISO(), 1);
   $("formMode").textContent = "New Member Registration";
-  $("saveBtn").textContent = "Save Member";
+  $("saveBtn").textContent = "Save Now";
+  lastSavedSnapshot = formSnapshot();
+  setSaveStatus("Synced", "saved");
+  suppressAutosave = false;
 }
 
 function fillForm(member) {
+  suppressAutosave = true;
   $("memberId").value = member.id;
   $("name").value = member.name || "";
   $("gender").value = genderLabel(member.gender);
@@ -231,7 +260,10 @@ function fillForm(member) {
   $("expiryDate").value = member.expiryDate || addMonths(todayISO(), 1);
   $("notes").value = member.notes || "";
   $("formMode").textContent = "Editing Member";
-  $("saveBtn").textContent = "Update Member";
+  $("saveBtn").textContent = "Save Now";
+  lastSavedSnapshot = formSnapshot();
+  setSaveStatus("Synced", "saved");
+  suppressAutosave = false;
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -247,6 +279,90 @@ function memberFromForm() {
     expiryDate: $("expiryDate").value,
     notes: $("notes").value.trim(),
   };
+}
+
+function formSnapshot() {
+  const member = memberFromForm();
+  return JSON.stringify({
+    id: member.id,
+    name: member.name,
+    gender: member.gender,
+    phone: member.phone,
+    email: member.email,
+    plan: member.plan,
+    startDate: member.startDate,
+    expiryDate: member.expiryDate,
+    notes: member.notes,
+  });
+}
+
+function scheduleAutosave() {
+  if (suppressAutosave || appShell.hidden) return;
+  window.clearTimeout(autosaveTimer);
+
+  const member = memberFromForm();
+  if (!member.name) {
+    setSaveStatus("Name needed", "");
+    return;
+  }
+
+  if (formSnapshot() === lastSavedSnapshot) {
+    setSaveStatus("Synced", "saved");
+    return;
+  }
+
+  setSaveStatus("Unsaved", "");
+  autosaveTimer = window.setTimeout(() => {
+    saveCurrentMember({ resetAfterSave: false, quiet: true });
+  }, 900);
+}
+
+async function saveCurrentMember({ resetAfterSave = false, quiet = false } = {}) {
+  const member = memberFromForm();
+  if (!member.name) {
+    showToast("Please enter a name");
+    setSaveStatus("Name needed", "");
+    return false;
+  }
+
+  if (!resetAfterSave && formSnapshot() === lastSavedSnapshot) {
+    setSaveStatus("Synced", "saved");
+    return true;
+  }
+
+  if (resetAfterSave && formSnapshot() === lastSavedSnapshot) {
+    resetForm();
+    showToast("Member saved");
+    return true;
+  }
+
+  setSaveStatus("Saving...", "saving");
+  const isEdit = Boolean(member.id);
+  const path = isEdit ? `/api/members/${encodeURIComponent(member.id)}` : "/api/members";
+  try {
+    const data = await api(path, {
+      method: isEdit ? "PUT" : "POST",
+      body: JSON.stringify(member),
+    });
+
+    if (!isEdit && data.member?.id) {
+      suppressAutosave = true;
+      $("memberId").value = data.member.id;
+      $("formMode").textContent = "Editing Member";
+      suppressAutosave = false;
+    }
+
+    lastSavedSnapshot = formSnapshot();
+    await loadMembers({ silent: true });
+    setSaveStatus("Autosaved", "saved");
+    if (resetAfterSave) resetForm();
+    if (!quiet) showToast(isEdit ? "Member updated" : "Member saved");
+    return true;
+  } catch (error) {
+    setSaveStatus("Save failed", "error");
+    if (!quiet) showToast(error.message);
+    return false;
+  }
 }
 
 function openRenew(member) {
@@ -360,25 +476,14 @@ loginForm.addEventListener("submit", async (event) => {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const member = memberFromForm();
-  if (!member.name) {
-    showToast("Please enter a name");
-    return;
-  }
-
-  const isEdit = Boolean(member.id);
-  const path = isEdit ? `/api/members/${encodeURIComponent(member.id)}` : "/api/members";
-  await api(path, {
-    method: isEdit ? "PUT" : "POST",
-    body: JSON.stringify(member),
-  });
-
-  await loadMembers();
-  resetForm();
-  showToast(isEdit ? "Member updated" : "Member saved");
+  window.clearTimeout(autosaveTimer);
+  await saveCurrentMember({ resetAfterSave: true });
 });
 
-$("clearFormBtn").addEventListener("click", resetForm);
+$("clearFormBtn").addEventListener("click", () => {
+  window.clearTimeout(autosaveTimer);
+  resetForm();
+});
 $("backupBtn").addEventListener("click", exportJson);
 $("csvBtn").addEventListener("click", exportCsv);
 $("seedDemoBtn").addEventListener("click", seedDemo);
@@ -386,6 +491,7 @@ $("searchInput").addEventListener("input", renderRows);
 $("statusFilter").addEventListener("change", renderRows);
 
 $("logoutBtn").addEventListener("click", async () => {
+  window.clearInterval(pollingTimer);
   await api("/api/logout", { method: "POST", body: "{}" });
   members = [];
   render();
@@ -394,14 +500,27 @@ $("logoutBtn").addEventListener("click", async () => {
 
 $("startDate").addEventListener("change", () => {
   updateExpiryDate(true);
+  scheduleAutosave();
 });
 
 $("duration").addEventListener("change", () => {
   updateExpiryDate(true);
+  scheduleAutosave();
 });
 
 $("duration").addEventListener("input", () => {
   updateExpiryDate();
+  scheduleAutosave();
+});
+
+form.addEventListener("input", (event) => {
+  if (event.target.id === "duration") return;
+  scheduleAutosave();
+});
+
+form.addEventListener("change", (event) => {
+  if (event.target.id === "startDate" || event.target.id === "duration") return;
+  scheduleAutosave();
 });
 
 document.querySelectorAll("[data-duration-step]").forEach((button) => {
@@ -409,6 +528,7 @@ document.querySelectorAll("[data-duration-step]").forEach((button) => {
     const nextDuration = (Number($("duration").value) || 1) + Number(button.dataset.durationStep);
     $("duration").value = String(Math.min(12, Math.max(1, nextDuration)));
     updateExpiryDate(true);
+    scheduleAutosave();
   });
 });
 
@@ -424,7 +544,8 @@ rows.addEventListener("click", async (event) => {
   if (button.dataset.action === "delete") {
     if (!confirm(`Delete ${member.name}'s member record?`)) return;
     await api(`/api/members/${encodeURIComponent(member.id)}`, { method: "DELETE" });
-    await loadMembers();
+    if ($("memberId").value === member.id) resetForm();
+    await loadMembers({ silent: true });
     showToast("Member deleted");
   }
 });
@@ -441,7 +562,7 @@ $("confirmRenewBtn").addEventListener("click", async () => {
     method: "PUT",
     body: JSON.stringify(updatedMember),
   });
-  await loadMembers();
+  await loadMembers({ silent: true });
   renewDialog.close();
   showToast("Renewal completed");
 });
