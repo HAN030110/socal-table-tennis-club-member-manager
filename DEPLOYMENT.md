@@ -49,3 +49,15 @@ For real production hosting, use a provider with persistent disk storage, or lat
 This project includes a `Dockerfile`, so it can be deployed to services that support Docker web apps.
 
 The service must expose the `PORT` environment variable and keep the `data/` folder persistent. If the hosting service does not keep files after restart, member records may be lost unless you use a persistent disk or cloud database.
+
+## Render Blueprint
+
+This project includes `render.yaml` for Render Blueprint deployment.
+
+On Render, set:
+
+```text
+ADMIN_PASSWORD=<your strong private password>
+```
+
+Render will generate `SESSION_SECRET` automatically.
